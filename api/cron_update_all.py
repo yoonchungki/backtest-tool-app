@@ -277,56 +277,60 @@ def merge_series(base, pairs):
 
 def run_usetf_update(deadline, host):
     """탭3 "미국ETF비교"용 데이터 갱신 - 실제 야후 파이낸스 조회는 이미 배포된 /api/usetf를 그대로
-       재사용(이 프로젝트 자기 자신을 HTTP로 호출). index.html의 updateUsEtfAndFxData()와 동일한
-       "가장 오래 뒤처진 심볼 기준으로 한 번에 조회" 방식."""
+       재사용(이 프로젝트 자기 자신을 HTTP로 호출).
+
+       2026-12-23 수정: (1) 이 단계가 국내 종목·시가총액 처리 뒤에 있어서 시간 예산을 다 쓰고
+       도달조차 못 해 저장소가 비어 있었음 -> run_update()에서 맨 먼저 호출하도록 순서 변경.
+       (2) 마지막 날짜 뒤에 덧붙이는 증분 방식은 수정주가(adjclose) 기준이 분할·배당으로 소급
+       조정될 때 옛 값과 새 값의 스케일이 어긋나는 접합 버그를 만듦(SOXX 3:1 분할로 -66.7%
+       가짜 폭락) -> 매번 전체 기간을 새로 받아 통째로 교체함. 전체 기간이어도 심볼 3개씩
+       묶으면 /api/usetf의 시간 제한(8.5초) 안에 들어감. 조회 실패한 심볼은 기존 값을 유지."""
     if time.time() > deadline:
         return {"skipped": "timeout_before_start"}
     saved = load_usetf_saved()
-    series_by_symbol = {t: (saved["usEtf"].get(t) or {"dates": [], "close": []}) for t in US_ETF_TICKERS}
-    series_by_symbol["KRW=X"] = saved["usdKrw"]
-
+    symbols = US_ETF_TICKERS + ["KRW=X"]
     today = today_ymd_kst()
-    today_dash = f"{today[0:4]}-{today[4:6]}-{today[6:8]}"
-    earliest_start = None
-    for ds in series_by_symbol.values():
-        last_date = ds["dates"][-1] if ds["dates"] else "2000-01-01"
-        if last_date >= today_dash:
+    updated, errors = {}, {}
+    for i in range(0, len(symbols), 3):
+        batch = symbols[i:i + 3]
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            for sym in batch:
+                errors[sym] = "시간 초과로 처리하지 못했습니다(다음날 실행에서 이어집니다)"
             continue
-        next_ymd = ymd_add_days(last_date.replace("-", ""), 1)
-        if earliest_start is None or next_ymd < earliest_start:
-            earliest_start = next_ymd
-    if earliest_start is None:
-        return {"addedDays": 0, "errors": {}}
-
-    symbols = list(series_by_symbol.keys())
-    try:
-        resp = requests.get(
-            f"https://{host}/api/usetf",
-            params={"symbols": ",".join(symbols), "start": earliest_start, "end": today},
-            timeout=min(30, max(5, deadline - time.time())),
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as e:
-        return {"error": str(e)}
-
-    added_days = 0
-    for sym, pairs in (data.get("results") or {}).items():
-        ds = series_by_symbol.get(sym)
-        if not ds or not pairs:
+        try:
+            resp = requests.get(
+                f"https://{host}/api/usetf",
+                params={"symbols": ",".join(batch), "start": "19900101", "end": today},
+                timeout=min(30, max(5, remaining)),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            for sym in batch:
+                errors[sym] = str(e)
             continue
-        before_len = len(ds["dates"])
-        merged = merge_series(ds, pairs)
-        if sym == "KRW=X":
-            saved["usdKrw"] = merged
-        else:
-            saved["usEtf"][sym] = merged
-        added_days += max(0, len(merged["dates"]) - before_len)
-    save_usetf_saved(saved)
-    return {"addedDays": added_days, "errors": data.get("errors") or {}}
+        errors.update(data.get("errors") or {})
+        for sym, pairs in (data.get("results") or {}).items():
+            if not pairs:
+                continue
+            series = {"dates": [d for d, _ in pairs], "close": [v for _, v in pairs]}
+            if sym == "KRW=X":
+                saved["usdKrw"] = series
+            else:
+                saved["usEtf"][sym] = series
+            updated[sym] = series["dates"][-1]
+    if updated:
+        save_usetf_saved(saved)
+    return {"updated": updated, "errors": errors}
 
 
 def run_update(deadline):
+    # 미국ETF/환율을 먼저 갱신(2026-12-23 순서 변경 - 뒤에 두면 국내 처리에서 시간 예산을
+    # 다 써서 도달 못 했음). 다만 국내 갱신이 굶지 않게 이 단계는 최대 25초까지만 씀.
+    host = os.environ.get("VERCEL_URL") or "backtest-tool-app.vercel.app"
+    usetf_result = run_usetf_update(min(deadline, time.time() + 25), host)
+
     saved = load_saved()
     deleted = set(saved.get("deletedCodes") or [])
     name_by_code = {p["code"]: p["name"] for p in BASE_PRESET_INFO}
@@ -376,9 +380,6 @@ def run_update(deadline):
         except Exception as e:
             cap_failed[code] = str(e)
     save_saved(saved)
-
-    host = os.environ.get("VERCEL_URL") or "backtest-tool-app.vercel.app"
-    usetf_result = run_usetf_update(deadline, host)
 
     return {
         "date": today,
