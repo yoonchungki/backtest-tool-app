@@ -4198,8 +4198,12 @@ function renderPenPresetChecklist(){
 }
 
 // "미국ETF비교" 체크박스 ON일 때, PEN_US_ETF_MAP에 매핑이 있는 종목만 국내 KIS 데이터 대신
-// 추종 미국 ETF(수정종가, 배당 반영) × 그날 USD/KRW 환율로 환산한 원화 시리즈로 바꿔치기함.
-// 미국 ETF와 환율 둘 다 시세가 있는 날짜끼리만 교집합으로 남김(둘 중 하나라도 없는 날은 계산 불가).
+// 추종 미국 ETF(수정종가, 배당 반영) × USD/KRW 환율로 환산한 원화 시리즈로 바꿔치기함.
+// 1일 시차 적용(2026-12-24): 한국 날짜 D의 값 = 전날 밤 미국 종가(D-1) × D일 환율.
+// 한국 장 마감 시점에는 그날 밤 미국 종가가 아직 없어, 같은 날짜끼리 곱하면 실전에서
+// 알 수 없는 정보를 미리 반영하게 됨. 국내 ETF와의 일간 상관계수도 시차 방식이 훨씬 높음
+// (QQQ 0.12→0.72, SOXX 0.12→0.79 등). 단, 중국(ASHR)처럼 한국과 같은 시간대 자산은
+// 시차 방식 상관이 오히려 낮아지므로 해석에 주의.
 const _usEtfKrwCache = {};
 function buildUsEtfKrwSeries(ticker){
   if(_usEtfKrwCache[ticker]) return _usEtfKrwCache[ticker];
@@ -4207,11 +4211,11 @@ function buildUsEtfKrwSeries(ticker){
   if(!us) return null;
   const fxMap = new Map(USD_KRW_DATA.dates.map((d,i)=>[d, USD_KRW_DATA.close[i]]));
   const dates = [], close = [];
-  for(let i=0;i<us.dates.length;i++){
+  for(let i=1;i<us.dates.length;i++){
     const fx = fxMap.get(us.dates[i]);
     if(fx == null) continue;
     dates.push(us.dates[i]);
-    close.push(Math.round(us.close[i]*fx));
+    close.push(Math.round(us.close[i-1]*fx)); // 전날 밤 미국 종가 × 그날 환율 (1일 시차)
   }
   const result = { dates, close };
   _usEtfKrwCache[ticker] = result;
