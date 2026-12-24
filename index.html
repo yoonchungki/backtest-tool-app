@@ -3107,9 +3107,9 @@ function parseDataAddList(raw){
   const entries = [], errors = [];
   raw.split('\n').map(l=>l.trim()).filter(l=>l.length>0).forEach(line=>{
     const parts = line.split(',');
-    const code = (parts[0]||'').trim();
+    const code = (parts[0]||'').trim().toUpperCase();
     const name = (parts.slice(1).join(',')||'').trim();
-    if(!/^\d{6}$/.test(code)){ errors.push(`"${line}" - 종목코드는 6자리 숫자여야 합니다.`); return; }
+    if(!/^[0-9A-Z]{6}$/.test(code)){ errors.push(`"${line}" - 종목코드는 영숫자 6자리여야 합니다.`); return; }
     if(!name){ errors.push(`"${line}" - 종목명이 빠졌습니다(코드,종목명 형식으로 입력).`); return; }
     entries.push({ code, name });
   });
