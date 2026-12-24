@@ -22,6 +22,53 @@ def _find_blob_url():
     return None
 
 
+def _load_existing():
+    url = _find_blob_url()
+    if not url:
+        return {}
+    resp = requests.get(url, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def merge_partial(existing, data):
+    """_partial=True인 POST를 기존 저장본에 병합한다.
+
+    저장본 전체가 4.4MB를 넘어 Vercel 함수 요청 크기 제한(413)에 걸리므로,
+    새 종목 몇 개만 보내는 부분 저장이 필요하다. 플래그가 없는 POST는 기존처럼
+    전체 교체로 동작한다(프론트 동작 불변).
+    """
+    merged = dict(existing)
+    for key in ("presets", "marketCap", "mvStrategyPresets", "penStrategyPresets"):
+        if isinstance(data.get(key), dict):
+            combined = dict(merged.get(key) or {})
+            combined.update(data[key])
+            merged[key] = combined
+    if isinstance(data.get("infoList"), list):
+        by_code = {p.get("code"): p for p in merged.get("infoList") or []}
+        for p in data["infoList"]:
+            by_code[p.get("code")] = p
+        merged["infoList"] = list(by_code.values())
+    # 삭제 목록: 부분 저장에서는 기존 목록에 더하고, 해당 종목 데이터는 지운다.
+    # 다시 추가하는 종목은 presets에 실려 오므로 삭제 목록에서 빼준다.
+    deleted = set(merged.get("deletedCodes") or [])
+    deleted.update(data.get("deletedCodes") or [])
+    deleted.difference_update((data.get("presets") or {}).keys())
+    merged["deletedCodes"] = sorted(deleted)
+    for code in deleted:
+        (merged.get("presets") or {}).pop(code, None)
+        (merged.get("marketCap") or {}).pop(code, None)
+    for list_key, dict_key in (("deletedMvStrategyNames", "mvStrategyPresets"),
+                               ("deletedPenStrategyNames", "penStrategyPresets")):
+        names = set(merged.get(list_key) or [])
+        names.update(data.get(list_key) or [])
+        names.difference_update((data.get(dict_key) or {}).keys())
+        merged[list_key] = sorted(names)
+        for name in names:
+            (merged.get(dict_key) or {}).pop(name, None)
+    return merged
+
+
 class handler(BaseHTTPRequestHandler):
     def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -56,6 +103,8 @@ class handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0) or 0)
             raw = self.rfile.read(length) if length else b"{}"
             data = json.loads(raw or b"{}")
+            if data.pop("_partial", False):
+                data = merge_partial(_load_existing(), data)
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             vercel_blob.put(BLOB_PATHNAME, body, {
                 "addRandomSuffix": "false", "allowOverwrite": "true", "contentType": "application/json",
